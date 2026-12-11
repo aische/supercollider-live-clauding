@@ -1,0 +1,124 @@
+# CLAUDE.md
+
+This repository is a live-coding instrument. SuperCollider is playing the song
+**while you edit it**. Every pattern file you save is reloaded into the running
+music within about a second and takes effect on the next bar line. Treat each
+save as a live change in front of an audience.
+
+**Before any musical change, read `song.md`.** It is the creative brief: tempo,
+key, chords, the character of each part, and the direction to follow. If the
+user changes the song's direction (key, mood, tempo, ideas), update `song.md`
+too.
+
+## Architecture
+
+```
+song.md                  creative brief (read first)
+main.scd                 infrastructure: server, clock, reload, OSC. Started once by the user.
+synths/instruments.scd   SynthDefs: \aiTone, \aiKick, \aiHat (+ \aiReverb master effect)
+patterns/drums.scd       Pdef(\drums)    <- you normally edit these four files
+patterns/bass.scd        Pdef(\bass)
+patterns/harmony.scd     Pdef(\harmony)
+patterns/melody.scd      Pdef(\melody)
+scripts/reload.py        file watcher -> OSC /ai/reload <name> -> SuperCollider
+tests/                   end-to-end test (python3 tests/live_swap_test.py)
+```
+
+Flow: you save `patterns/melody.scd` → `scripts/reload.py` notices → sends
+`/ai/reload "melody"` → `main.scd` loads the file, dry-runs the pattern, and
+swaps it into the running `Pdef(\melody)` at the next bar line. The other
+parts, the clock and any sounding notes are untouched. If the file has an
+error, nothing changes and the previous version keeps playing.
+
+## How to make a change
+
+1. Read `song.md`, then the pattern file(s) involved.
+2. Edit only the file(s) the request is about. "Change the melody" means
+   `patterns/melody.scd` and nothing else. Touch several files only when the
+   request is about several parts (e.g. "change the key", "make everything
+   sparser").
+3. Prefer focused edits over rewrites. Keep what the user didn't ask to change.
+4. Verify it loaded (main.scd must be running):
+   ```
+   python3 scripts/reload.py --status
+   ```
+   Every part should show `ok  playing`. A just-edited part shows when it was
+   reloaded ("0.8s ago") and which beat the change takes effect on. If it shows
+   `error`, read the message, fix the file, and save again: the music kept
+   playing the previous version meanwhile. For a syntax error the details
+   (line, column) are only in the SuperCollider post window, so re-read your
+   edit carefully: unbalanced brackets and missing commas are the usual cause.
+
+## Rules for pattern files
+
+Each file contains exactly one statement: `Pdef(\name, <pattern>);` for its own
+name. It must never:
+
+- call `.play`, `.stop`, `.quant_`, `.clock_` or anything else on a Pdef;
+- boot/quit the server, create a `TempoClock`, or touch `~aiClock`;
+- define another part's Pdef (it would be ignored anyway), SynthDefs, OSC
+  handlers, or `~` variables.
+
+Inside the pattern:
+
+- **Loop forever.** Top-level `Pseq`/`Prand`/`Pwrand`/... use `inf` repeats.
+  A finite pattern ends and that part falls silent.
+- **Instruments:** only `\aiTone`, `\aiKick`, `\aiHat`. Unknown names are
+  rejected.
+- **Key:** pitched parts set `\scale, Scale.minor, \root, 9` (A minor) and use
+  `\degree` (0-based scale steps: 0=A 1=B 2=C 3=D 4=E 5=F 6=G, 7=A an octave
+  up, negative goes down) with `\octave`. Change these only when the song's
+  key changes, and then in all three pitched files and in `song.md`.
+- **Rests:** `Rest()` as a value (e.g. in `\amp` or `\degree`), or
+  `\dur, Rest(2)`. Weighted rests via `Pwrand([0.06, Rest()], [0.6, 0.4], inf)`
+  are the simplest way to make a part sparser.
+- **Time is in beats** (4 per bar). Keep repeating cells a whole number of bars
+  long (e.g. `[3, 1, 4]` = 2 bars) so parts stay aligned with each other and
+  with the chord changes. The bass and harmony share the 8-bar chord cycle
+  described in `song.md`; change them together if the progression changes.
+- **Levels:** keep `\amp` near the current values (kick ~0.4, hats ≤ 0.1, bass
+  ~0.2, chords ~0.035 per voice, melody ~0.06). A master limiter catches
+  peaks but loud parts will squash everything else.
+- **Note length** is `\dur * \legato` beats; `\attack` and `\release` (seconds)
+  shape `\aiTone`. Other useful `\aiTone` keys: `\cutoff` (Hz, brightness),
+  `\rq` (resonance, lower = more), `\detune`, `\pan`. `\aiKick`: `\tune`,
+  `\decay`, `\punch`, `\click`. `\aiHat`: `\decay`, `\tone`.
+- Useful patterns: `Pseq`, `Prand`, `Pxrand`, `Pwrand`, `Pwhite`, `Pbrown`,
+  `Pn`, `Pstutter`/`Pdup`, `Ppar` (several layers in one part, as in drums),
+  `Plazy`, `Pfunc`. Chords: an array of degrees, e.g. `[0, 2, 4]`.
+
+## Files you normally do not modify
+
+- `main.scd`: clock, tempo, reload logic. Changes here only apply when the user
+  re-evaluates it by hand. Tempo changes are the exception: edit `bpm` there and
+  ask the user to re-evaluate main.scd (this keeps the clock and the phrases;
+  only changed pattern files restart).
+- `synths/instruments.scd`: SynthDef names and arguments are a stable contract.
+  Do not add or redesign instruments for ordinary musical changes; get the
+  sound from pattern parameters instead.
+- `scripts/reload.py`, `tests/`: infrastructure.
+
+## How synchronization is preserved (do not break)
+
+- One `TempoClock` (`~aiClock`), created once in `main.scd`, never recreated
+  by a reload.
+- Each Pdef has `quant = 4` and is wrapped by `~aiBarSync`, so a new pattern
+  always starts on the next bar line, even while an 8-beat chord is held.
+- Reloads replace the Pdef's source only; the player keeps running and
+  already-sounding notes finish their own envelopes.
+
+## SuperCollider conventions
+
+- Symbols use backslash: `\degree`. Key/value pairs in `Pbind` are separated by
+  commas, and the last pair has no trailing comma.
+- Comment with `//`. Keep a short header comment in each pattern file
+  describing the part's current character.
+- `Pdef(\melody, ...)` is the only top-level statement; end it with `;`.
+
+## Testing
+
+`python3 tests/live_swap_test.py` runs the whole system against a private,
+muted SuperCollider server (it does not disturb a running session) and checks
+that swaps land on bar lines without disturbing the other parts. Run it after
+changing `main.scd`, `synths/instruments.scd` or `scripts/reload.py`. It is not
+needed for ordinary musical edits.
