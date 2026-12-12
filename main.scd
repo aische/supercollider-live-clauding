@@ -18,6 +18,8 @@ var projectRoot = nil;   // set to "/absolute/path/to/project" if auto-detection
 var bpm = 110;
 var beatsPerBar = 4;     // 4/4; pattern changes take effect on the next bar line
 var parts = [\drums, \bass, \harmony, \melody];
+var outDevice = "BlackHole 2ch";   // audio output device name; nil = system default.
+                                   // Takes effect when the server boots (reboot to change).
 var server = Server.default;
 
 projectRoot = projectRoot ?? { thisProcess.nowExecutingPath !? { |path| path.dirname } };
@@ -186,6 +188,13 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 };
 
 // ---------------------------------------------------------------------------
+server.options.outDevice = outDevice;
+// No audio input is used. Disabling it avoids "mismatched sample rates" when the
+// output device (e.g. BlackHole at 44.1 kHz) differs from the mic (48 kHz).
+server.options.numInputBusChannels = 0;
+if(server.serverRunning and: { outDevice.notNil }) {
+    "[ai] note: server already running; outDevice % applies after a reboot.".format(outDevice).postln;
+};
 server.waitForBoot {
     var error, clockIsNew = false;
 
