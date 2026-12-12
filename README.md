@@ -10,6 +10,8 @@ you ──► Claude edits patterns/melody.scd ──► scripts/reload.py notic
      ──► OSC /ai/reload "melody" ──► main.scd swaps Pdef(\melody) at the next bar
 ```
 
+Demo: https://www.youtube.com/watch?v=FddENTB2Tpg
+
 ## Requirements
 
 - SuperCollider 3.13 or newer
@@ -39,7 +41,7 @@ you ──► Claude edits patterns/melody.scd ──► scripts/reload.py notic
   want. Claude reads `CLAUDE.md` and `song.md`, edits the relevant file in
   `patterns/`, and the watcher reloads it. The watcher prints SuperCollider's
   answer, e.g. `melody: loaded by SuperCollider, takes effect at the next bar
-  line (beat 132.0)`, or the error if the file was rejected. A rejected file
+line (beat 132.0)`, or the error if the file was rejected. A rejected file
   changes nothing; the previous version keeps playing.
 - **Edit by hand:** just save a pattern file. Same path.
 - **Change the song's direction:** edit `song.md` (mood, key, ideas). Claude
