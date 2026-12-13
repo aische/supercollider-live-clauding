@@ -30,6 +30,23 @@ swaps it into the running `Pdef(\melody)` at the next bar line. The other
 parts, the clock and any sounding notes are untouched. If the file has an
 error, nothing changes and the previous version keeps playing.
 
+## Never restart SuperCollider
+
+If at all possible, never restart SuperCollider: no `Cmd-.`, no server
+reboot, no quitting or relaunching sclang, and don't ask the user to do so.
+Almost everything can be changed while the music keeps playing:
+
+- Pattern changes: save the file (see above).
+- Tempo: edit `bpm` in `main.scd` and ask the user to re-evaluate main.scd
+  (Cmd-Enter). This is not a restart: the server, clock, players and phrases
+  keep running; the clock just changes tempo.
+- Instruments: edit `synths/instruments.scd` and ask the user to re-evaluate
+  main.scd. The SynthDefs are replaced in place; new notes use the new sound.
+
+A restart is only needed for things that take effect at server boot, such as
+the audio output device (`outDevice`). Say so explicitly and let the user
+decide before suggesting one.
+
 ## How to make a change
 
 1. Read `song.md`, then the pattern file(s) involved.
@@ -63,8 +80,10 @@ Inside the pattern:
 
 - **Loop forever.** Top-level `Pseq`/`Prand`/`Pwrand`/... use `inf` repeats.
   A finite pattern ends and that part falls silent.
-- **Instruments:** only `\aiTone`, `\aiKick`, `\aiHat`. Unknown names are
-  rejected.
+- **Instruments:** any SynthDef defined in `synths/instruments.scd`
+  (currently `\aiTone`, `\aiKick`, `\aiHat`). Unknown names are rejected, so
+  a new instrument must be loaded (main.scd re-evaluated) before a pattern
+  that uses it is saved.
 - **Key:** pitched parts set `\scale, Scale.minor, \root, 9` (A minor) and use
   `\degree` (0-based scale steps: 0=A 1=B 2=C 3=D 4=E 5=F 6=G, 7=A an octave
   up, negative goes down) with `\octave`. Change these only when the song's
@@ -93,10 +112,21 @@ Inside the pattern:
   re-evaluates it by hand. Tempo changes are the exception: edit `bpm` there and
   ask the user to re-evaluate main.scd (this keeps the clock and the phrases;
   only changed pattern files restart).
-- `synths/instruments.scd`: SynthDef names and arguments are a stable contract.
-  Do not add or redesign instruments for ordinary musical changes; get the
-  sound from pattern parameters instead.
 - `scripts/reload.py`, `tests/`: infrastructure.
+
+## Changing and adding instruments
+
+Changing the instruments in `synths/instruments.scd` and adding new ones is
+allowed. Then ask the user to re-evaluate main.scd (no restart, see above).
+
+- If an instrument's arguments change, update the patterns that use it in the
+  same change. Keep `\aiReverb` (the master effect) in place.
+- To add an instrument: define it, have main.scd re-evaluated, check that it
+  loaded (the post window shows any error; on error nothing changes), and only
+  then save the pattern that uses it.
+- Keep new instruments at levels comparable to the existing ones, and give
+  them an envelope with `doneAction: Done.freeSelf` (as the existing ones do)
+  so notes free themselves.
 
 ## How synchronization is preserved (do not break)
 
@@ -114,11 +144,3 @@ Inside the pattern:
 - Comment with `//`. Keep a short header comment in each pattern file
   describing the part's current character.
 - `Pdef(\melody, ...)` is the only top-level statement; end it with `;`.
-
-## Testing
-
-`python3 tests/live_swap_test.py` runs the whole system against a private,
-muted SuperCollider server (it does not disturb a running session) and checks
-that swaps land on bar lines without disturbing the other parts. Run it after
-changing `main.scd`, `synths/instruments.scd` or `scripts/reload.py`. It is not
-needed for ordinary musical edits.
