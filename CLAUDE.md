@@ -31,6 +31,29 @@ at the next bar line. The other parts, the clock and any sounding notes are
 untouched. If the file has an error, nothing changes and the previous version
 keeps playing.
 
+## Starting the sound
+
+The user normally starts main.scd in the SuperCollider IDE. When asked to
+start it yourself, first check that it isn't already running
+(`pgrep -lf sclang`), then run it in the background from the project root:
+
+```
+/Applications/SuperCollider.app/Contents/MacOS/sclang main.scd
+```
+
+- It is ready when it prints `[ai] playing at N BPM` and
+  `[ai] status: .../status.txt; OSC /ai/reload on port N`. Then check
+  `status.txt`.
+- Audio goes to `outDevice` in main.scd (currently `"BlackHole 2ch"`), and
+  there are no input channels, so a mismatched input sample rate doesn't stop
+  the server from booting. To hear it, BlackHole must be routed to an output.
+- The OSC port is 57120, or 57121 when the SuperCollider IDE is open (its own
+  sclang holds 57120). The file watcher doesn't need it.
+- A sclang started from a terminal can't be re-evaluated with Cmd-Enter. For a
+  tempo or instrument change, tell the user that it means stopping your
+  process and starting it again (a restart), or opening main.scd in the IDE
+  instead.
+
 ## Never restart SuperCollider
 
 If at all possible, never restart SuperCollider: no `Cmd-.`, no server
@@ -56,13 +79,16 @@ decide before suggesting one.
    request is about several parts (e.g. "change the key", "make everything
    sparser").
 3. Prefer focused edits over rewrites. Keep what the user didn't ask to change.
-4. Verify it loaded (main.scd must be running). Read `status.txt`:
-   every part should show `ok` and `playing`. A just-edited part shows when it
-   was reloaded ("0.8s ago") and which beat the change takes effect on. If it
-   shows `error`, read the message, fix the file, and save again: the music kept
-   playing the previous version meanwhile. For a syntax error the details
-   (line, column) are only in the SuperCollider post window, so re-read your
-   edit carefully: unbalanced brackets and missing commas are the usual cause.
+4. Verify it loaded (main.scd must be running). Read `status.txt`, one
+   tab-separated line per part: `name  ok|error  playing|stopped  age  message`.
+   Every part should show `ok` and `playing`. `age` is the seconds since the
+   part was last reloaded, measured when the file was written (a just-edited
+   part shows a small value), and the message names the beat the change takes
+   effect on. If it shows `error`, read the message, fix the file, and save
+   again: the music kept playing the previous version meanwhile. For a syntax
+   error the details (line, column) are only in the SuperCollider post window
+   (or sclang's output if it runs in a terminal), so re-read your edit
+   carefully: unbalanced brackets and missing commas are the usual cause.
 
 ## Rules for pattern files
 
