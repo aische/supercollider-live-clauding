@@ -14,21 +14,22 @@ too.
 
 ```
 song.md                  creative brief (read first)
-main.scd                 infrastructure: server, clock, reload, OSC. Started once by the user.
+main.scd                 infrastructure: server, clock, file watcher, reload, OSC.
+                         Started once by the user.
 synths/instruments.scd   SynthDefs: \aiTone, \aiKick, \aiHat (+ \aiReverb master effect)
 patterns/drums.scd       Pdef(\drums)    <- you normally edit these four files
 patterns/bass.scd        Pdef(\bass)
 patterns/harmony.scd     Pdef(\harmony)
 patterns/melody.scd      Pdef(\melody)
-scripts/reload.py        file watcher -> OSC /ai/reload <name> -> SuperCollider
-tests/                   end-to-end test (python3 tests/live_swap_test.py)
+status.txt               last reload result per part (written by main.scd)
+tests/                   end-to-end test (sclang tests/live_swap_test.scd)
 ```
 
-Flow: you save `patterns/melody.scd` → `scripts/reload.py` notices → sends
-`/ai/reload "melody"` → `main.scd` loads the file, dry-runs the pattern, and
-swaps it into the running `Pdef(\melody)` at the next bar line. The other
-parts, the clock and any sounding notes are untouched. If the file has an
-error, nothing changes and the previous version keeps playing.
+Flow: you save `patterns/melody.scd` → `main.scd` notices the change → loads
+the file, dry-runs the pattern, and swaps it into the running `Pdef(\melody)`
+at the next bar line. The other parts, the clock and any sounding notes are
+untouched. If the file has an error, nothing changes and the previous version
+keeps playing.
 
 ## Never restart SuperCollider
 
@@ -55,13 +56,10 @@ decide before suggesting one.
    request is about several parts (e.g. "change the key", "make everything
    sparser").
 3. Prefer focused edits over rewrites. Keep what the user didn't ask to change.
-4. Verify it loaded (main.scd must be running):
-   ```
-   python3 scripts/reload.py --status
-   ```
-   Every part should show `ok  playing`. A just-edited part shows when it was
-   reloaded ("0.8s ago") and which beat the change takes effect on. If it shows
-   `error`, read the message, fix the file, and save again: the music kept
+4. Verify it loaded (main.scd must be running). Read `status.txt`:
+   every part should show `ok` and `playing`. A just-edited part shows when it
+   was reloaded ("0.8s ago") and which beat the change takes effect on. If it
+   shows `error`, read the message, fix the file, and save again: the music kept
    playing the previous version meanwhile. For a syntax error the details
    (line, column) are only in the SuperCollider post window, so re-read your
    edit carefully: unbalanced brackets and missing commas are the usual cause.
@@ -108,11 +106,11 @@ Inside the pattern:
 
 ## Files you normally do not modify
 
-- `main.scd`: clock, tempo, reload logic. Changes here only apply when the user
-  re-evaluates it by hand. Tempo changes are the exception: edit `bpm` there and
-  ask the user to re-evaluate main.scd (this keeps the clock and the phrases;
-  only changed pattern files restart).
-- `scripts/reload.py`, `tests/`: infrastructure.
+- `main.scd`: clock, tempo, file watcher, reload logic. Changes here only apply
+  when the user re-evaluates it by hand. Tempo changes are the exception: edit
+  `bpm` there and ask the user to re-evaluate main.scd (this keeps the clock and
+  the phrases; only changed pattern files restart).
+- `tests/`: infrastructure.
 
 ## Changing and adding instruments
 

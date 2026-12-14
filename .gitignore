@@ -1,6 +1,5 @@
-# Python
-__pycache__/
-*.pyc
+# Runtime status written by main.scd
+status.txt
 
 # macOS
 .DS_Store

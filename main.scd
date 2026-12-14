@@ -5,11 +5,12 @@
 //
 // It boots the server, loads synths/instruments.scd, creates one shared
 // TempoClock, loads the four pattern files and starts them on the same bar,
-// then listens for /ai/reload messages from scripts/reload.py.
+// then watches patterns/*.scd and reloads any that change. Optional OSC
+// /ai/reload and /ai/status remain for external tools.
 //
-// Evaluating it again is safe: the clock, the Pdef players, the reverb and the
-// OSC handlers are reused, not duplicated. Cmd-. stops everything; evaluate this
-// file again to restart.
+// Evaluating it again is safe: the clock, the Pdef players, the reverb, the
+// file watcher and the OSC handlers are reused, not duplicated. Cmd-. stops
+// everything; evaluate this file again to restart.
 //
 // The song's musical identity lives in song.md and the pattern files, not here.
 
@@ -18,6 +19,8 @@ var projectRoot = nil;   // set to "/absolute/path/to/project" if auto-detection
 var bpm = 110;
 var beatsPerBar = 4;     // 4/4; pattern changes take effect on the next bar line
 var parts = [\drums, \bass, \harmony, \melody];
+var watchInterval = 0.1; // how often to poll pattern files (seconds)
+var watchSettle = 0.3;   // file must stay unchanged this long before reloading
 var outDevice = "BlackHole 2ch";   // audio output device name; nil = system default.
                                    // Takes effect when the server boots (reboot to change).
 var server = Server.default;
@@ -34,8 +37,11 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 ~aiRoot = projectRoot;
 ~aiParts = parts;
 ~aiBeatsPerBar = beatsPerBar;
+~aiWatchSettle = watchSettle;
 ~aiStatus = ~aiStatus ?? { IdentityDictionary.new };        // last reload result per part
 ~aiPlayingCode = ~aiPlayingCode ?? { IdentityDictionary.new };  // file text each part is playing
+~aiWatchSig = ~aiWatchSig ?? { IdentityDictionary.new };       // last seen (mtime, size) per part
+~aiWatchPending = ~aiWatchPending ?? { IdentityDictionary.new }; // part -> elapsedTime of latest change
 
 // ---------------------------------------------------------------------------
 // Evaluate a .scd file without letting it touch the live Pdefs.
@@ -124,6 +130,84 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 };
 
 // ---------------------------------------------------------------------------
+// File signature used by the watcher: mtime + size (avoids missing same-second
+// rewrites that change length). Returns nil if the file is missing.
+~aiFileSig = { |path|
+    if(File.exists(path).not) {
+        nil
+    } {
+        try { [File.mtime(path), File.fileSize(path)] } { nil }
+    }
+};
+
+// Write status.txt so an agent can verify reloads without talking OSC.
+// One line per part: name  state  playing|stopped  age_s  message
+~aiWriteStatus = {
+    File.use(~aiRoot +/+ "status.txt", "w", { |f|
+        ~aiParts.do { |name|
+            var st = ~aiStatus[name];
+            var state = if(st.isNil) { "unknown" } { if(st[\ok]) { "ok" } { "error" } };
+            var playing = if(Pdef(name).isPlaying) { "playing" } { "stopped" };
+            var age = st !? { (Main.elapsedTime - st[\time]).round(0.1) } ? -1;
+            var message = st !? { st[\message] } ? "";
+            f.write("%\t%\t%\t%\t%\n".format(name, state, playing, age, message));
+        };
+    });
+};
+
+// Seed the watcher so the files already loaded do not look like new edits.
+~aiWatchSeed = {
+    ~aiParts.do { |name|
+        var path = ~aiRoot +/+ "patterns" +/+ name ++ ".scd";
+        ~aiWatchSig[name] = ~aiFileSig.(path);
+        ~aiWatchPending.removeAt(name);
+    };
+};
+
+// Poll patterns/*.scd; after settle, reload any whose content changed.
+~aiStartWatcher = {
+    SkipJack.stop("aiWatch");
+    ~aiWatchSeed.();
+    SkipJack({
+        var now = Main.elapsedTime;
+        ~aiParts.do { |name|
+            var path = ~aiRoot +/+ "patterns" +/+ name ++ ".scd";
+            var sig = ~aiFileSig.(path);
+            if(sig.isNil) {
+                if(~aiWatchSig[name].notNil) {
+                    ~aiWatchSig[name] = nil;
+                    ~aiWatchPending.removeAt(name);
+                    "[ai] missing: patterns/%.scd (not reloading)".format(name).postln;
+                };
+            } {
+                if(sig != ~aiWatchSig[name]) {
+                    if(~aiWatchPending[name].isNil) {
+                        "[ai] changed: patterns/%.scd".format(name).postln;
+                    };
+                    ~aiWatchSig[name] = sig;
+                    ~aiWatchPending[name] = now;
+                };
+            };
+        };
+        ~aiWatchPending.keys.asArray.do { |name|
+            var path, code;
+            if(now - ~aiWatchPending[name] >= ~aiWatchSettle) {
+                ~aiWatchPending.removeAt(name);
+                path = ~aiRoot +/+ "patterns" +/+ name ++ ".scd";
+                if(File.exists(path)) {
+                    code = File.readAllString(path);
+                    if(code == ~aiPlayingCode[name]) {
+                        "[ai] %: content identical to the version already loaded, skipped".format(name).postln;
+                    } {
+                        ~reloadPattern.(name);
+                    };
+                };
+            };
+        };
+    }, watchInterval, false, "aiWatch");
+};
+
+// ---------------------------------------------------------------------------
 // Reload one part from its file. The new pattern replaces the old one on the
 // next bar line; the player, the clock and the other parts are left alone, and
 // notes already sounding finish normally. A file that fails to load changes
@@ -132,7 +216,7 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 // /ai/reloaded <name> <"ok"|"error"> <message>.
 // skipUnchanged: leave a playing part alone if its file text is identical to
 // what it is playing (so re-evaluating main.scd does not restart every phrase).
-~reloadPattern = { |name, replyAddr, autoPlay = true, skipUnchanged = false|
+~reloadPattern = { |name, replyAddr, autoPlay = true, skipUnchanged = false, notify = true|
     var key = name.asString.asSymbol, path, result, staged, source, check, extra, msg, ok = false;
     block { |done|
         if(~aiParts.includes(key).not) {
@@ -146,6 +230,9 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
             msg = "unchanged, still playing";
             done.value;
         };
+        // Notify listeners (tests/harness) that a real reload attempt started.
+        // Not sent for skipUnchanged or the silent initial load.
+        if(notify) { NetAddr.localAddr.sendMsg('/ai/reloadNotice', key) };
         result = ~aiEvalStaged.(path);
         msg = result[0];
         staged = result[1];
@@ -164,6 +251,9 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
         Pdef(key).clock = ~aiClock;
         Pdef(key).source = ~aiBarSync.(source);
         ~aiPlayingCode[key] = result[2];
+        // Keep the watcher in sync so it does not reload the same content again.
+        ~aiWatchSig[key] = ~aiFileSig.(path);
+        ~aiWatchPending.removeAt(key);
         if(autoPlay and: { Pdef(key).isPlaying.not }) {
             Pdef(key).play(~aiClock, quant: beatsPerBar);
         };
@@ -182,6 +272,7 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
     };
     if(~aiParts.includes(key)) {
         ~aiStatus[key] = (ok: ok, message: msg, time: Main.elapsedTime);
+        ~aiWriteStatus.();
     };
     replyAddr !? { |addr| addr.sendMsg('/ai/reloaded', key, if(ok) { "ok" } { "error" }, msg) };
     ok
@@ -223,15 +314,17 @@ server.waitForBoot {
         if(clockIsNew) { parts.do { |name| Pdef(name).stop } };
 
         // Load every part first, then start them together on the next bar line.
-        parts.do { |name| ~reloadPattern.(name, nil, false, true) };
+        parts.do { |name| ~reloadPattern.(name, nil, false, true, false) };
         parts.do { |name|
             Pdef(name).clock = ~aiClock;
             Pdef(name).quant = beatsPerBar;
             if(Pdef(name).isPlaying.not) { Pdef(name).play(~aiClock, quant: beatsPerBar) };
         };
+        ~aiWriteStatus.();
+        ~aiStartWatcher.();
 
-        // OSC from scripts/reload.py. OSCdef replaces handlers with the same key,
-        // so re-evaluating this file never stacks duplicates.
+        // Optional OSC for external tools. OSCdef replaces handlers with the same
+        // key, so re-evaluating this file never stacks duplicates.
         OSCdef(\aiReload, { |msg, time, addr|
             ~reloadPattern.(msg[1], addr);
         }, '/ai/reload');
@@ -248,11 +341,8 @@ server.waitForBoot {
         }, '/ai/status');
 
         "[ai] playing at % BPM; parts: %".format(bpm, parts.join(", ")).postln;
-        "[ai] listening for /ai/reload on port %".format(NetAddr.langPort).postln;
-        if(NetAddr.langPort != 57120) {
-            "[ai] WARNING: sclang is on port %, not 57120. Start the watcher with --port %."
-            .format(NetAddr.langPort, NetAddr.langPort).postln;
-        };
+        "[ai] watching %/patterns (settle % s)".format(~aiRoot, ~aiWatchSettle).postln;
+        "[ai] status: %/status.txt; OSC /ai/reload on port %".format(~aiRoot, NetAddr.langPort).postln;
     };
 };
 )
