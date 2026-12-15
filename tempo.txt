@@ -1,0 +1,2 @@
+// Tempo in BPM. Saving this file changes the running tempo at the next bar line.
+110
