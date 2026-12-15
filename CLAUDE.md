@@ -22,7 +22,7 @@ patterns/bass.scd        Pdef(\bass)
 patterns/harmony.scd     Pdef(\harmony)
 patterns/melody.scd      Pdef(\melody)
 tempo.txt                tempo in BPM (watched: saving it changes the running tempo)
-status.txt               last reload result per part + tempo (written by main.scd)
+status.txt               last reload result per part + tempo + synths (written by main.scd)
 tests/                   end-to-end test (sclang tests/live_swap_test.scd)
 ```
 
@@ -51,9 +51,9 @@ start it yourself, first check that it isn't already running
 - The OSC port is 57120, or 57121 when the SuperCollider IDE is open (its own
   sclang holds 57120). The file watcher doesn't need it.
 - A sclang started from a terminal can't be re-evaluated with Cmd-Enter. Tempo
-  changes still work live (`tempo.txt`, see below). For an instrument
-  change, tell the user that it means stopping your process and starting it
-  again (a restart), or opening main.scd in the IDE instead.
+  and instrument changes still work live (`tempo.txt` and
+  `synths/instruments.scd` are watched, see below). Only a change to main.scd
+  itself needs a restart there, or main.scd opened in the IDE instead.
 
 ## Never restart SuperCollider
 
@@ -67,8 +67,10 @@ Almost everything can be changed while the music keeps playing:
   running. This needs nothing from the user and works however main.scd was
   started, so never suggest a restart or a re-evaluation for a tempo change.
   Check the `tempo` row in `status.txt`, and update the tempo in `song.md`.
-- Instruments: edit `synths/instruments.scd` and ask the user to re-evaluate
-  main.scd. The SynthDefs are replaced in place; new notes use the new sound.
+- Instruments: edit `synths/instruments.scd` and save. It is watched like the
+  pattern files: the SynthDefs are replaced in place and new notes use the new
+  sound (sounding notes finish with the old one). A change to `\aiReverb`
+  replaces the running reverb. Check the `synths` row in `status.txt`.
 
 A restart is only needed for things that take effect at server boot, such as
 the audio output device (`outDevice`). Say so explicitly and let the user
@@ -146,13 +148,14 @@ Inside the pattern:
 ## Changing and adding instruments
 
 Changing the instruments in `synths/instruments.scd` and adding new ones is
-allowed. Then ask the user to re-evaluate main.scd (no restart, see above).
+allowed. Saving the file loads them into the running music (no restart, no
+re-evaluation).
 
 - If an instrument's arguments change, update the patterns that use it in the
   same change. Keep `\aiReverb` (the master effect) in place.
-- To add an instrument: define it, have main.scd re-evaluated, check that it
-  loaded (the post window shows any error; on error nothing changes), and only
-  then save the pattern that uses it.
+- To add an instrument: define it, save, check the `synths` row in
+  `status.txt` (on error nothing changes; syntax details are only in the post
+  window / sclang output), and only then save the pattern that uses it.
 - Keep new instruments at levels comparable to the existing ones, and give
   them an envelope with `doneAction: Done.freeSelf` (as the existing ones do)
   so notes free themselves.
