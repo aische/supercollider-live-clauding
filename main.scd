@@ -7,8 +7,9 @@
 // TempoClock, loads the four pattern files and starts them on the same bar,
 // then watches patterns/*.scd and reloads any that change. It also watches
 // tempo.txt: saving a new BPM there changes the running clock's tempo at the
-// next bar line, without re-evaluating this file. Optional OSC /ai/reload and
-// /ai/status remain for external tools.
+// next bar line, without re-evaluating this file. It also watches
+// synths/instruments.scd: saving it re-adds the SynthDefs, and new notes use the
+// new sounds. Optional OSC /ai/reload and /ai/status remain for external tools.
 //
 // Evaluating it again is safe: the clock, the Pdef players, the reverb, the
 // file watcher and the OSC handlers are reused, not duplicated. Cmd-. stops
@@ -46,6 +47,9 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 ~aiWatchPending = ~aiWatchPending ?? { IdentityDictionary.new }; // part -> elapsedTime of latest change
 ~aiTempoPath = projectRoot +/+ "tempo.txt";
 // ~aiTempoStatus: last tempo.txt result, (ok:, bpm:, message:, time:)
+~aiSynthsPath = projectRoot +/+ "synths" +/+ "instruments.scd";
+// ~aiSynthsStatus: last instruments.scd result, (ok:, message:, time:)
+// ~aiSynthsCode: text of the instruments.scd version last loaded
 
 // ---------------------------------------------------------------------------
 // Tempo. tempo.txt holds the BPM as a number; lines starting with // or # are
@@ -85,6 +89,50 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
     };
     ~aiTempoSig = ~aiFileSig.(~aiTempoPath);
     ~aiWriteStatus.();
+};
+
+// ---------------------------------------------------------------------------
+// Instruments. Evaluates synths/instruments.scd, which re-adds its SynthDefs:
+// notes started after that use the new definitions, sounding notes finish with
+// the old ones. A file with an error changes nothing. If \aiReverb changed, the
+// running reverb is replaced by one built from the new definition.
+// Records the result in status.txt (row "synths"). Returns true on success.
+~aiSynthBytes = {
+    var bytes = IdentityDictionary.new;
+    SynthDescLib.global.synthDescs.keysValuesDo { |name, desc|
+        desc.def !? { |def| bytes[name] = try { def.asBytes } };
+    };
+    bytes
+};
+~aiReloadSynths = {
+    var before = ~aiSynthBytes.(), after, error, code, changed, added, msg, ok;
+    code = File.exists(~aiSynthsPath).if { File.readAllString(~aiSynthsPath) };
+    error = ~aiEvalStaged.(~aiSynthsPath)[0];
+    ok = error.isNil;
+    if(ok) {
+        after = ~aiSynthBytes.();
+        added = after.keys.reject { |k| before[k].notNil }.asArray.sort;
+        changed = after.keys.select { |k| before[k].notNil and: { before[k] != after[k] } }.asArray.sort;
+        if(changed.includes(\aiReverb) and: { ~aiReverb.notNil } and: { ~aiReverb.isPlaying }) {
+            ~aiReverb = Synth.replace(~aiReverb, \aiReverb);
+            NodeWatcher.register(~aiReverb, true);
+        };
+        msg = case
+            { added.isEmpty and: { changed.isEmpty } } { "no SynthDef changed" }
+            { [
+                changed.notEmpty.if { "changed: " ++ changed.join(", ") },
+                added.notEmpty.if { "new: " ++ added.join(", ") }
+            ].reject(_.isNil).join("; ") ++ " (new notes use them)" };
+        ~aiSynthsCode = code;
+        "[ai] instruments reloaded: %".format(msg).postln;
+    } {
+        msg = "% (instruments unchanged)".format(error);
+        "[ai] ERROR reloading instruments: %".format(msg).postln;
+    };
+    ~aiSynthsStatus = (ok: ok, message: msg, time: Main.elapsedTime);
+    ~aiSynthsSig = ~aiFileSig.(~aiSynthsPath);
+    ~aiWriteStatus.();
+    ok
 };
 
 // ---------------------------------------------------------------------------
@@ -202,6 +250,12 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
                 if(st[\ok]) { "ok" } { "error" }, st[\bpm].round(0.01),
                 (Main.elapsedTime - st[\time]).round(0.1), st[\message]));
         };
+        // Instruments row: synths  ok|error  loaded  age_s  message
+        ~aiSynthsStatus !? { |st|
+            f.write("synths\t%\tloaded\t%\t%\n".format(
+                if(st[\ok]) { "ok" } { "error" },
+                (Main.elapsedTime - st[\time]).round(0.1), st[\message]));
+        };
     });
 };
 
@@ -214,6 +268,8 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
     };
     ~aiTempoSig = ~aiFileSig.(~aiTempoPath);
     ~aiTempoPending = nil;
+    ~aiSynthsSig = ~aiFileSig.(~aiSynthsPath);
+    ~aiSynthsPending = nil;
 };
 
 // Poll patterns/*.scd; after settle, reload any whose content changed.
@@ -267,6 +323,22 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
         if(~aiTempoPending.notNil and: { now - ~aiTempoPending >= ~aiWatchSettle }) {
             ~aiTempoPending = nil;
             ~aiReloadTempo.();
+        };
+        // synths/instruments.scd: same detection; identical content is skipped.
+        ~aiFileSig.(~aiSynthsPath) !? { |sig|
+            if(sig != ~aiSynthsSig) {
+                if(~aiSynthsPending.isNil) { "[ai] changed: synths/instruments.scd".postln };
+                ~aiSynthsSig = sig;
+                ~aiSynthsPending = now;
+            };
+        };
+        if(~aiSynthsPending.notNil and: { now - ~aiSynthsPending >= ~aiWatchSettle }) {
+            ~aiSynthsPending = nil;
+            if(File.readAllString(~aiSynthsPath) == ~aiSynthsCode) {
+                "[ai] instruments: content identical to the version already loaded, skipped".postln;
+            } {
+                ~aiReloadSynths.();
+            };
         };
     }, watchInterval, false, "aiWatch");
 };
@@ -353,10 +425,12 @@ if(server.serverRunning and: { outDevice.notNil }) {
 server.waitForBoot {
     var error, clockIsNew = false, tempoResult;
 
-    error = ~aiEvalStaged.(~aiRoot +/+ "synths" +/+ "instruments.scd")[0];
+    error = ~aiEvalStaged.(~aiSynthsPath)[0];
     if(error.notNil) {
         "[ai] ERROR loading instruments: %. Nothing started.".format(error).postln;
     } {
+        ~aiSynthsCode = File.readAllString(~aiSynthsPath);
+        ~aiSynthsStatus = (ok: true, message: "loaded at start", time: Main.elapsedTime);
         server.sync;
 
         // Tempo comes from tempo.txt; main.scd's bpm is only the fallback.
