@@ -21,7 +21,8 @@ patterns/drums.scd       Pdef(\drums)    <- you normally edit these four files
 patterns/bass.scd        Pdef(\bass)
 patterns/harmony.scd     Pdef(\harmony)
 patterns/melody.scd      Pdef(\melody)
-status.txt               last reload result per part (written by main.scd)
+tempo.txt                tempo in BPM (watched: saving it changes the running tempo)
+status.txt               last reload result per part + tempo (written by main.scd)
 tests/                   end-to-end test (sclang tests/live_swap_test.scd)
 ```
 
@@ -49,10 +50,10 @@ start it yourself, first check that it isn't already running
   the server from booting. To hear it, BlackHole must be routed to an output.
 - The OSC port is 57120, or 57121 when the SuperCollider IDE is open (its own
   sclang holds 57120). The file watcher doesn't need it.
-- A sclang started from a terminal can't be re-evaluated with Cmd-Enter. For a
-  tempo or instrument change, tell the user that it means stopping your
-  process and starting it again (a restart), or opening main.scd in the IDE
-  instead.
+- A sclang started from a terminal can't be re-evaluated with Cmd-Enter. Tempo
+  changes still work live (`tempo.txt`, see below). For an instrument
+  change, tell the user that it means stopping your process and starting it
+  again (a restart), or opening main.scd in the IDE instead.
 
 ## Never restart SuperCollider
 
@@ -61,9 +62,11 @@ reboot, no quitting or relaunching sclang, and don't ask the user to do so.
 Almost everything can be changed while the music keeps playing:
 
 - Pattern changes: save the file (see above).
-- Tempo: edit `bpm` in `main.scd` and ask the user to re-evaluate main.scd
-  (Cmd-Enter). This is not a restart: the server, clock, players and phrases
-  keep running; the clock just changes tempo.
+- Tempo: write the new BPM into `tempo.txt` and save. The running clock
+  switches at the next bar line; the server, players and phrases keep
+  running. This needs nothing from the user and works however main.scd was
+  started, so never suggest a restart or a re-evaluation for a tempo change.
+  Check the `tempo` row in `status.txt`, and update the tempo in `song.md`.
 - Instruments: edit `synths/instruments.scd` and ask the user to re-evaluate
   main.scd. The SynthDefs are replaced in place; new notes use the new sound.
 
@@ -89,6 +92,9 @@ decide before suggesting one.
    error the details (line, column) are only in the SuperCollider post window
    (or sclang's output if it runs in a terminal), so re-read your edit
    carefully: unbalanced brackets and missing commas are the usual cause.
+   After a tempo change, the last line is
+   `tempo  ok|error  <bpm>bpm  age  message`; on `error` (no number, or outside
+   20-300) the tempo did not change.
 
 ## Rules for pattern files
 
@@ -132,10 +138,9 @@ Inside the pattern:
 
 ## Files you normally do not modify
 
-- `main.scd`: clock, tempo, file watcher, reload logic. Changes here only apply
-  when the user re-evaluates it by hand. Tempo changes are the exception: edit
-  `bpm` there and ask the user to re-evaluate main.scd (this keeps the clock and
-  the phrases; only changed pattern files restart).
+- `main.scd`: clock, file watcher, reload logic. Changes here only apply when
+  the user re-evaluates it by hand. Its `bpm` is only a fallback for when
+  `tempo.txt` is missing or invalid; change the tempo in `tempo.txt`.
 - `tests/`: infrastructure.
 
 ## Changing and adding instruments

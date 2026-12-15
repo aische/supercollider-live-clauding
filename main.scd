@@ -5,8 +5,10 @@
 //
 // It boots the server, loads synths/instruments.scd, creates one shared
 // TempoClock, loads the four pattern files and starts them on the same bar,
-// then watches patterns/*.scd and reloads any that change. Optional OSC
-// /ai/reload and /ai/status remain for external tools.
+// then watches patterns/*.scd and reloads any that change. It also watches
+// tempo.txt: saving a new BPM there changes the running clock's tempo at the
+// next bar line, without re-evaluating this file. Optional OSC /ai/reload and
+// /ai/status remain for external tools.
 //
 // Evaluating it again is safe: the clock, the Pdef players, the reverb, the
 // file watcher and the OSC handlers are reused, not duplicated. Cmd-. stops
@@ -16,7 +18,7 @@
 
 (
 var projectRoot = nil;   // set to "/absolute/path/to/project" if auto-detection fails
-var bpm = 110;
+var bpm = 110;           // fallback only: the tempo is read from tempo.txt
 var beatsPerBar = 4;     // 4/4; pattern changes take effect on the next bar line
 var parts = [\drums, \bass, \harmony, \melody];
 var watchInterval = 0.1; // how often to poll pattern files (seconds)
@@ -42,6 +44,48 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
 ~aiPlayingCode = ~aiPlayingCode ?? { IdentityDictionary.new };  // file text each part is playing
 ~aiWatchSig = ~aiWatchSig ?? { IdentityDictionary.new };       // last seen (mtime, size) per part
 ~aiWatchPending = ~aiWatchPending ?? { IdentityDictionary.new }; // part -> elapsedTime of latest change
+~aiTempoPath = projectRoot +/+ "tempo.txt";
+// ~aiTempoStatus: last tempo.txt result, (ok:, bpm:, message:, time:)
+
+// ---------------------------------------------------------------------------
+// Tempo. tempo.txt holds the BPM as a number; lines starting with // or # are
+// comments. Returns [bpmOrNil, errorOrNil].
+~aiReadTempo = {
+    var text, match, value;
+    if(File.exists(~aiTempoPath).not) {
+        [nil, "tempo.txt not found"]
+    } {
+        text = File.readAllString(~aiTempoPath).split($\n).reject { |line|
+            var t = line.stripWhiteSpace;
+            t.beginsWith("//") or: { t.beginsWith("#") }
+        }.join(" ");
+        match = text.findRegexp("[0-9]+(\\.[0-9]+)?");
+        value = match.notEmpty.if { match[0][1].asFloat };
+        case
+        { value.isNil } { [nil, "tempo.txt contains no number"] }
+        { value < 20 or: { value > 300 } } { [nil, "tempo % BPM is out of range (20-300)".format(value)] }
+        { [value, nil] }
+    }
+};
+
+// Apply tempo.txt to the running clock at the next bar line. On an invalid
+// file nothing changes. Records the result in status.txt (row "tempo").
+~aiReloadTempo = {
+    var result = ~aiReadTempo.(), newBpm = result[0], error = result[1], at, msg;
+    if(error.notNil) {
+        msg = "% (tempo unchanged)".format(error);
+        "[ai] ERROR reloading tempo: %".format(msg).postln;
+        ~aiTempoStatus = (ok: false, bpm: ~aiClock.tempo * 60, message: msg, time: Main.elapsedTime);
+    } {
+        at = ~aiClock.nextTimeOnGrid(~aiBeatsPerBar);
+        ~aiClock.schedAbs(at, { ~aiClock.tempo = newBpm / 60; nil });
+        msg = "% BPM from the next bar line (beat %)".format(newBpm, at);
+        "[ai] tempo: %".format(msg).postln;
+        ~aiTempoStatus = (ok: true, bpm: newBpm, message: msg, time: Main.elapsedTime);
+    };
+    ~aiTempoSig = ~aiFileSig.(~aiTempoPath);
+    ~aiWriteStatus.();
+};
 
 // ---------------------------------------------------------------------------
 // Evaluate a .scd file without letting it touch the live Pdefs.
@@ -152,6 +196,12 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
             var message = st !? { st[\message] } ? "";
             f.write("%\t%\t%\t%\t%\n".format(name, state, playing, age, message));
         };
+        // Tempo row: tempo  ok|error  <bpm>bpm  age_s  message
+        ~aiTempoStatus !? { |st|
+            f.write("tempo\t%\t%bpm\t%\t%\n".format(
+                if(st[\ok]) { "ok" } { "error" }, st[\bpm].round(0.01),
+                (Main.elapsedTime - st[\time]).round(0.1), st[\message]));
+        };
     });
 };
 
@@ -162,6 +212,8 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
         ~aiWatchSig[name] = ~aiFileSig.(path);
         ~aiWatchPending.removeAt(name);
     };
+    ~aiTempoSig = ~aiFileSig.(~aiTempoPath);
+    ~aiTempoPending = nil;
 };
 
 // Poll patterns/*.scd; after settle, reload any whose content changed.
@@ -203,6 +255,18 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "patterns").not }) {
                     };
                 };
             };
+        };
+        // tempo.txt: same change detection and settle time as the patterns.
+        ~aiFileSig.(~aiTempoPath) !? { |sig|
+            if(sig != ~aiTempoSig) {
+                if(~aiTempoPending.isNil) { "[ai] changed: tempo.txt".postln };
+                ~aiTempoSig = sig;
+                ~aiTempoPending = now;
+            };
+        };
+        if(~aiTempoPending.notNil and: { now - ~aiTempoPending >= ~aiWatchSettle }) {
+            ~aiTempoPending = nil;
+            ~aiReloadTempo.();
         };
     }, watchInterval, false, "aiWatch");
 };
@@ -287,13 +351,21 @@ if(server.serverRunning and: { outDevice.notNil }) {
     "[ai] note: server already running; outDevice % applies after a reboot.".format(outDevice).postln;
 };
 server.waitForBoot {
-    var error, clockIsNew = false;
+    var error, clockIsNew = false, tempoResult;
 
     error = ~aiEvalStaged.(~aiRoot +/+ "synths" +/+ "instruments.scd")[0];
     if(error.notNil) {
         "[ai] ERROR loading instruments: %. Nothing started.".format(error).postln;
     } {
         server.sync;
+
+        // Tempo comes from tempo.txt; main.scd's bpm is only the fallback.
+        tempoResult = ~aiReadTempo.();
+        if(tempoResult[1].isNil) {
+            bpm = tempoResult[0];
+        } {
+            "[ai] WARNING: %; using % BPM from main.scd".format(tempoResult[1], bpm).postln;
+        };
 
         // Master reverb: one instance, after all voices.
         if(~aiReverb.isNil or: { ~aiReverb.isPlaying.not }) {
@@ -308,6 +380,8 @@ server.waitForBoot {
         } {
             ~aiClock.tempo = bpm / 60;
         };
+        ~aiTempoStatus = (ok: tempoResult[1].isNil, bpm: bpm, time: Main.elapsedTime,
+            message: tempoResult[1] !? { |e| "%; using main.scd fallback".format(e) } ? "from tempo.txt");
 
         // Players left over from a stopped clock (after Cmd-.) are reset so they
         // restart on the new one.
