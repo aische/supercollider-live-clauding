@@ -381,10 +381,14 @@ if(fresh) {
 ~aiBarSync = { |pattern, name|
     var bar = beatsPerBar, strip = Ndef(name), notes = ~aiNotesRef;
     Prout { |inval|
-        var stream = pattern.asStream, event, delta, now, toBar, eps = 1e-6;
+        var stream = pattern.asStream, event, own, delta, now, toBar, eps = 1e-6;
         while { (event = stream.next(inval)).notNil } {
-            if(event[\out].isNil) { event[\out] = strip.index };
-            if(event[\group].isNil) { event[\group] = notes.value.nodeID };
+            // Only the event's own keys count: event[\out] and includesKey also
+            // look in the parent event (out 0, the default group), so they are
+            // never nil and notes would bypass their channel.
+            own = event.keys;
+            if(own.includes(\out).not) { event[\out] = strip.index };
+            if(own.includes(\group).not) { event[\group] = notes.value.nodeID };
             delta = event.delta;
             now = thisThread.beats;
             toBar = (now + eps).roundUp(bar) - now;
