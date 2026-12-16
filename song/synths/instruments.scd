@@ -1,14 +1,14 @@
-// synths/instruments.scd
+// song/synths/instruments.scd
 //
-// Instrument definitions. Loaded by main.scd before any pattern starts.
-// Pattern files refer to these by name; keep the names stable:
+// Instruments (SynthDefs) for patterns. Every voice writes stereo to `out` and
+// frees itself when its envelope finishes (Done.freeSelf).
 //
-//   \aiTone    melodic voice (bass, chords, melody). Gated: note length follows \dur * \legato.
-//   \aiKick    synthesized kick drum.
-//   \aiHat     filtered-noise hi-hat.
-//   \aiReverb  master reverb + limiter (one instance, started by main.scd; not for patterns).
-//
-// Every voice frees itself when its envelope finishes (Done.freeSelf).
+//   \aiTone   melodic voice (bass, chords, melody). Gated: note length follows
+//             \dur * \legato. Args: attack, release (s), cutoff (Hz), rq
+//             (resonance, lower = more), detune, pan.
+//   \aiKick   synthesized kick. Args: tune (resting pitch, Hz), punch, decay,
+//             click, pan.
+//   \aiHat    filtered-noise hi-hat. Args: decay (longer = open), tone (Hz), pan.
 
 SynthDef(\aiTone, { |out = 0, freq = 440, amp = 0.1, gate = 1, pan = 0,
     attack = 0.01, release = 0.8, cutoff = 2400, rq = 0.6, detune = 0.004|
@@ -42,11 +42,3 @@ SynthDef(\aiHat, { |out = 0, amp = 0.1, decay = 0.06, tone = 8000, pan = 0|
     Out.ar(out, Pan2.ar(sig * env * amp, pan));
 }).add;
 
-// Master effect: reads the main output, adds reverb, limits. main.scd runs one
-// instance at the tail of the default group, after all voices.
-SynthDef(\aiReverb, { |out = 0, mix = 0.3, room = 0.85, damp = 0.5|
-    var dry, wet;
-    dry = In.ar(out, 2);
-    wet = FreeVerb2.ar(dry[0], dry[1], 1, room, damp);
-    ReplaceOut.ar(out, Limiter.ar(dry + (wet * mix), 0.9));
-}).add;

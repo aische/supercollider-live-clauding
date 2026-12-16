@@ -15,6 +15,7 @@ Organic, hypnotic, spacious, slightly melancholic.
 - Bass: warm, repetitive and deep. Follows the chord roots.
 - Harmony: slowly evolving atmospheric chords. Long, quiet, overlapping.
 - Melody: delicate and unpredictable. High register, many rests.
+- Effects: one shared reverb (`fx/space`), fed by every part.
 
 ## Creative direction
 - Leave room for silence.

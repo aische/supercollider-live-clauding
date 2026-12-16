@@ -1,4 +1,4 @@
-// patterns/melody.scd — owns Pdef(\melody) and nothing else.
+// song/patterns/melody.scd — owns Pdef(\melody) and nothing else.
 // Delicate and unpredictable: higher register, many rests, uneven note lengths,
 // now and then a short falling phrase instead of a single note.
 // Key: A minor -> \root, 9 with \scale, Scale.minor. Degrees: 0=A 1=B 2=C 3=D 4=E 5=F 6=G.
