@@ -1,4 +1,4 @@
-// patterns/drums.scd — owns Pdef(\drums) and nothing else.
+// song/patterns/drums.scd — owns Pdef(\drums) and nothing else.
 // Sparse, understated percussion: a kick figure per bar plus a light hat on eighths.
 // Unpitched, so no key/scale here.
 

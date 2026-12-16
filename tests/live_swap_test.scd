@@ -4,10 +4,12 @@
 //   sclang tests/live_swap_test.scd audible      # hear it
 //   sclang tests/live_swap_test.scd keep         # keep the temp folder
 //
-// Copies the project to a temporary folder, boots a private test server, runs
-// main.scd unchanged, edits pattern files on a musical timeline, then checks
-// that every swap landed on the next bar line and that other parts never
-// drifted. Takes about a minute. Exit code 0 = pass, 1 = fail, 2 = setup error.
+// Copies main.scd and the fixture song (tests/fixture, independent of song/) to
+// a temporary folder, boots a private test server, runs main.scd unchanged,
+// edits song files on a musical timeline, then checks that every swap landed on
+// the next bar line and that other parts never drifted. Also adds a part, an
+// instrument and an insert effect in one batch (like a git checkout) and
+// deletes them again. Takes about a minute. Exit code 0 = pass, 1 = fail, 2 = setup error.
 
 (
 var argv = thisProcess.argv;
@@ -17,7 +19,9 @@ var testsDir = thisProcess.nowExecutingPath.dirname;
 var project = testsDir.dirname;
 var work = Platform.defaultTempDir +/+ "ai-sc-test-" ++ Date.getDate.rawSeconds.round.asInteger ++ "-" ++ rrand(1000, 9999);
 var root = work +/+ "project";
-var patternsDir = root +/+ "patterns";
+var songDir = root +/+ "song";
+var patternsDir = songDir +/+ "patterns";
+var fixture = testsDir +/+ "fixture";
 var port = 57100 + rrand(0, 800);
 var parts = [\drums, \bass, \harmony, \melody];
 var eps = 1e-6;
@@ -32,6 +36,7 @@ var instPeaks = IdentityDictionary.new;
 var startClock, startPlayers, reevalBeat, readyAt, tempo;
 var failures = 0;
 var bassOnceOk = false;
+var batchBeat, removeBeat, insertAfterAdd, insertAfterRemove, extraSynthStatus, brokenStatus;
 
 var fmt = { |x| if(x.isNumber) { x.asFloat.asStringPrec(15) } { x.asString } };
 
@@ -89,20 +94,40 @@ var melodyUnknown =
 "Pdef(\\melody, Pbind(\\instrument, \\aiFlute, \\degree, 0, \\dur, 1, \\aiVersion, 99));
 ";
 
+// Added in one batch at beat 81.5 (like a git checkout), deleted at 97.5.
+// The pattern is written before the instrument it uses: the engine must apply
+// synths before patterns regardless of write order.
+var extraPattern =
+"Pdef(\\extra, Pbind(\\instrument, \\aiTestBlip, \\degree, 0, \\dur, 1, \\amp, 0.03));
+";
+var extraSynth =
+"SynthDef(\\aiTestBlip, { |out = 0, freq = 880, amp = 0.05|
+    var env = EnvGen.kr(Env.perc(0.001, 0.1), doneAction: Done.freeSelf);
+    Out.ar(out, SinOsc.ar(freq ! 2) * env * amp);
+}).add;
+";
+var melodyInsert =
+"Ndef(\\melody)[10] = \\filter -> { |in| in * 0.5 };
+";
+var brokenFx =
+"Ndef(\\broken, { SinOsc.ar(440 ! 2) * 0.01 );
+";
+
 var copyTree = {
     File.mkdir(work);
     File.mkdir(root);
-    File.mkdir(root +/+ "patterns");
-    File.mkdir(root +/+ "synths");
+    File.mkdir(songDir);
     File.copy(project +/+ "main.scd", root +/+ "main.scd");
-    File.copy(project +/+ "synths" +/+ "instruments.scd", root +/+ "synths" +/+ "instruments.scd");
-    parts.do { |name|
-        File.copy(
-            project +/+ "patterns" +/+ name ++ ".scd",
-            root +/+ "patterns" +/+ name ++ ".scd"
-        );
+    File.copy(fixture +/+ "tempo.txt", songDir +/+ "tempo.txt");
+    ["synths", "fx", "patterns"].do { |folder|
+        File.mkdir(songDir +/+ folder);
+        (fixture +/+ folder +/+ "*.scd").pathMatch.do { |path|
+            File.copy(path, songDir +/+ folder +/+ path.basename);
+        };
     };
 };
+
+var writeNow = { |path, text| File.use(path, "w", { |f| f.write(text) }) };
 
 var writeLikeEditor = { |path, text|
     var half = (text.size / 2).asInteger.max(1);
@@ -357,19 +382,50 @@ var analyse = {
     };
     check.(
         parts.every { |p|
-            var row = statusRows[p];
+            var row = statusRows[("patterns/" ++ p).asSymbol];
             row.notNil and: { row[1] == "ok" } and: { row[2] == "playing" }
         },
         "status.txt reports all four parts ok and playing"
     );
-    parts.do { |p|
-        statusRows[p] !? { |row| ("      " ++ row.keep(5).join("\t")).postln };
+    check.(
+        [\tempo, 'synths/instruments', 'fx/space'].every { |id|
+            statusRows[id].notNil and: { statusRows[id][1] == "ok" }
+        },
+        "status.txt reports tempo, instruments and the reverb ok"
+    );
+    statusRows.keys.asArray.sort.do { |id|
+        ("      " ++ statusRows[id].keep(5).join("\t")).postln;
     };
     check.(bassOnceOk, "OSC /ai/reload bass gets a confirmation");
     check.(
         onsets.(\bass).last > nextBar.(bassReloads.first),
         "bass keeps playing after the OSC reload"
     );
+
+    "".postln;
+    "Batch add and delete (like a git checkout)".postln;
+    block {
+        var extraOn = onsets.(\extra), notice = (reloadMap[\extra] ? []).first, stopBar;
+        check.(notice.notNil and: { extraOn.notEmpty } and: { abs(extraOn.first - nextBar.(notice)) < eps },
+            "new part starts on the next bar line, with an instrument from the same batch",
+            "first event at beat %, batch applied at beat %".format(extraOn.first, notice));
+        check.(extraSynthStatus.notNil and: { extraSynthStatus[\ok] }
+            and: { extraSynthStatus[\message].contains("new: aiTestBlip") },
+            "the new instrument file is reported", extraSynthStatus !? { |st| st[\message] });
+        check.(insertAfterAdd == [10], "the insert effect is on the melody channel",
+            "slots %".format(insertAfterAdd));
+        stopBar = removeBeat !? { |b| nextBar.(b) };
+        check.(stopBar.notNil and: { extraOn.last < (stopBar - eps) } and: { extraOn.last >= (stopBar - 1 - eps) },
+            "deleted part plays up to the next bar line and then stops",
+            "last event at beat %, deletion applied at beat %".format(extraOn.last, removeBeat));
+        check.(Pdef(\extra).isPlaying.not, "deleted part is stopped");
+        check.(insertAfterRemove == [], "deleting the fx file removes the insert",
+            "slots %".format(insertAfterRemove));
+        check.(statusRows['patterns/extra'].notNil and: { statusRows['patterns/extra'][2] == "removed" },
+            "status.txt reports the deleted part as removed");
+        check.(brokenStatus.notNil and: { brokenStatus[\ok].not },
+            "a broken fx file is reported as an error", brokenStatus !? { |st| st[\message] });
+    };
 
     "".postln;
     if(failures > 0) {
@@ -396,7 +452,7 @@ s = Server.default;
 s.options.numInputBusChannels = 0;
 s.latency = 0.2;
 
-parts.do { |name|
+(parts ++ [\extra]).do { |name|
     Pdef(name).set(\callback, { |ev|
         var ids = ev[\id];
         ids = if(ids.isNil) { [] } { ids.asArray };
@@ -471,6 +527,19 @@ Routine {
         };
     };
 
+    // One batch, like a checkout: a new part (written first), the instrument it
+    // uses, and an insert effect on the melody channel.
+    waitUntilBeat.(81.5);
+    "beat  81.5  batch: new part + new instrument + melody insert".postln;
+    batchBeat = ~aiClock.beats;
+    writeNow.(patternsDir +/+ "extra.scd", extraPattern);
+    writeNow.(songDir +/+ "synths" +/+ "extra.scd", extraSynth);
+    writeNow.(songDir +/+ "fx" +/+ "melody.scd", melodyInsert);
+    while { ~aiStatus["patterns/extra"].isNil and: { ~aiClock.beats < 86 } } { 0.01.wait };
+    0.1.wait;
+    extraSynthStatus = ~aiStatus["synths/extra"].copy;
+    insertAfterAdd = Ndef(\melody).objects.indices.copy;  // copy: indices is the live array
+
     waitUntilBeat.(88);
     // Force-reload bass over OSC to exercise /ai/reload.
     block { |break|
@@ -484,7 +553,22 @@ Routine {
         osc.free;
     };
 
-    waitUntilBeat.(96);
+    // Delete the batch again, and add a broken effect.
+    waitUntilBeat.(97.5);
+    "beat  97.5  delete the batch; add a broken fx file".postln;
+    File.delete(patternsDir +/+ "extra.scd");
+    File.delete(songDir +/+ "synths" +/+ "extra.scd");
+    File.delete(songDir +/+ "fx" +/+ "melody.scd");
+    writeNow.(songDir +/+ "fx" +/+ "broken.scd", brokenFx);
+    while {
+        (~aiStatus["patterns/extra"] !? { |st| st[\state] } != "removed") and: { ~aiClock.beats < 102 }
+    } { 0.01.wait };
+    removeBeat = ~aiClock.beats;
+    0.1.wait;
+    insertAfterRemove = Ndef(\melody).objects.indices.copy;  // copy: indices is the live array
+    brokenStatus = ~aiStatus["fx/broken"].copy;
+
+    waitUntilBeat.(106);
 
     // Instrument solos into a private bus.
     [\aiTone, \aiKick, \aiHat].do { |def, i|
@@ -501,15 +585,7 @@ Routine {
     if(keep or: { ok.not }) {
         "logs kept in %".format(work).postln;
     } {
-        // Best-effort cleanup of the temp tree.
-        ["patterns", "synths"].do { |folder|
-            (root +/+ folder ++ "/*").pathMatch.do(File.delete(_));
-            File.delete(root +/+ folder);
-        };
-        (root ++ "/*").pathMatch.do(File.delete(_));
-        File.delete(root);
-        (work ++ "/*").pathMatch.do(File.delete(_));
-        File.delete(work);
+        ("rm -rf " ++ work.shellQuote).systemCmd;
     };
     s.quit;
     1.wait;
