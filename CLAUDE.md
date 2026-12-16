@@ -45,9 +45,11 @@ start it yourself, first check that it isn't already running
 - It is ready when it prints `[ai] playing at N BPM` and
   `[ai] status: .../status.txt; OSC /ai/reload on port N`. Then check
   `status.txt`.
-- Audio goes to `outDevice` in main.scd (currently `"BlackHole 2ch"`), and
-  there are no input channels, so a mismatched input sample rate doesn't stop
-  the server from booting. To hear it, BlackHole must be routed to an output.
+- Audio goes to `outDevice` in main.scd: `nil` (the system default output),
+  or `"BlackHole 2ch"` via the commented line next to it, for recording (then
+  BlackHole must be routed to an output to hear it). There are no input
+  channels, so a mismatched input sample rate doesn't stop the server from
+  booting.
 - The OSC port is 57120, or 57121 when the SuperCollider IDE is open (its own
   sclang holds 57120). The file watcher doesn't need it.
 - A sclang started from a terminal can't be re-evaluated with Cmd-Enter. Tempo

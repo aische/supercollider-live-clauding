@@ -24,7 +24,8 @@ var beatsPerBar = 4;     // 4/4; pattern changes take effect on the next bar lin
 var parts = [\drums, \bass, \harmony, \melody];
 var watchInterval = 0.1; // how often to poll pattern files (seconds)
 var watchSettle = 0.3;   // file must stay unchanged this long before reloading
-var outDevice = nil;     // audio output device name; nil = system default.
+var outDevice = nil;               // audio output device name; nil = system default.
+// var outDevice = "BlackHole 2ch";   // record via BlackHole (route BlackHole to an output to hear it)
                                    // Takes effect when the server boots (reboot to change).
 var server = Server.default;
 
