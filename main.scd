@@ -291,13 +291,19 @@ if(fresh) {
         proxy.clock = ~aiClock;
         proxy.quant = ~aiBeatsPerBar;
         proxy.fadeTime = ~aiFxFade;
+        // A part's insert file (\filter slots) can load before the part's
+        // pattern has made its channel: a neutral proxy would then be
+        // initialised by the filter as 1 channel. Every channel and effect is
+        // stereo, so fix the shape first.
+        if(proxy.isNeutral) { proxy.mold(2, \audio) };
         before = proxy.objects.indices.collect { |i| [i, proxy.objects[i]] };
         result = ~aiEvalStaged.(path);
         msg = result[0];
         if(msg.notNil) { done.value };
         stale = before.select { |pair| proxy.objects[pair[0]] === pair[1] }.collect(_[0]);
         stale.do { |i| proxy[i] = nil };
-        if(proxy.isNeutral) {
+        // (the proxy has a bus now, so check for a source or slot instead)
+        if(proxy.objects.isEmpty) {
             msg = "% does not define Ndef(\\%, ...)".format(path.basename, name);
             done.value;
         };
