@@ -14,19 +14,22 @@ If the user changes the song's direction (key, mood, tempo, ideas), update
 
 The repository has two halves:
 
-- **The engine** (`main.scd`, this file, `README.md`, `tests/`) is the same for
+- **The engine** (`main.scd`, `bin/`, `.claude/`, this file, `README.md`, `tests/`) is the same for
   every song. It makes no assumptions about the song: any number of parts,
   instruments and effects.
 - **The song** (`song/`) is everything musical. Each song starts from the
   state of `song/` on `main` (the starting point) and changes freely: edit,
   add and delete files as the music needs.
 
-Every song lives on its own branch, made from `main`. During a song, change
-only `song/`. Change the engine only when the user asks for an engine change.
+Every song lives on its own branch, `song/<name>`, made from `main`. During a
+song, change only `song/`. Change the engine only when the user asks for an
+engine change.
 
 ```
 main.scd                 the engine: server, clock, file watcher, reload, routing.
                          Started once by the user.
+bin/sc                   talk to the running engine (eval code, wait for a reload)
+.claude/                 hooks: song context per prompt, load result after edits
 song/song.md             creative brief (read first)
 song/tempo.txt           tempo in BPM
 song/synths/*.scd        instruments (SynthDefs); header comments list their arguments
@@ -69,7 +72,7 @@ start it yourself, first check that it isn't already running
   channels, so a mismatched input sample rate doesn't stop the server from
   booting.
 - The OSC port is 57120, or 57121 when the SuperCollider IDE is open (its own
-  sclang holds 57120). The file watcher doesn't need it.
+  sclang holds 57120). The file watcher and `bin/sc` don't need it.
 - A sclang started from a terminal can't be re-evaluated with Cmd-Enter.
   Everything in `song/` still changes live; only a change to main.scd itself
   needs a restart there, or main.scd opened in the IDE instead.
@@ -89,15 +92,21 @@ suggesting one.
 
 ## How to make a change
 
-1. Read `song/song.md`, then the file(s) involved. Don't read main.scd for a
-   musical change: this file says everything needed.
+1. Every prompt already contains the branch, the engine's state, `status.txt`
+   and `song/song.md` (added by a hook), so don't read them again. Read the
+   file(s) involved. Don't read main.scd for a musical change: this file says
+   everything needed.
 2. Edit only the file(s) the request is about. "Change the melody" means
    `song/patterns/melody.scd` and nothing else. Touch several files only when
    the request is about several parts (e.g. "change the key", "make everything
    sparser").
 3. Prefer focused edits over rewrites. Keep what the user didn't ask to change.
-4. Verify it loaded (main.scd must be running): wait about a second, then read
-   `status.txt`. Don't run the tests for a musical change.
+4. Verify it loaded: after you save a file in `song/`, a hook waits until the
+   engine has applied it and adds the result ("Engine: applied." or "Engine:
+   NOT applied", with the file's status line). That is the verification; no
+   need to sleep or read `status.txt`. Without the hook (e.g. several files
+   written by a script), run `bin/sc wait <files>`. Don't run the tests for a
+   musical change.
 
 `status.txt` has one tab-separated line per song file:
 `id  ok|error  state  age  message`, for example
@@ -224,6 +233,32 @@ The BPM as a number (20-300). Saving changes the running tempo at the next
 bar line; the server, players and phrases keep running. Check the `tempo` row
 in `status.txt` (on `error` the tempo did not change), and update the tempo
 in `song/song.md`.
+
+## Talking to the running engine: `bin/sc`
+
+```
+bin/sc eval '<code>'     evaluate code in the running sclang: "-> result" or "ERROR: ..."
+bin/sc wait [file ...]   wait until these song files are applied; print their status lines
+bin/sc status            print status.txt
+```
+
+Exit code 0 is ok, 1 an error in the answer, 3 main.scd is not running.
+
+Use `eval` for questions about the running state
+(`bin/sc eval 'Pdef(\bass).isPlaying'`, `bin/sc eval '~aiClock.beats'`) and
+for things that should not last, such as trying an effect setting by ear
+(`bin/sc eval 'Ndef(\space).fadeTime = 4'`). Anything that should stay part of
+the song goes into its files: the song is what is in `song/`, and a branch
+only remembers files. In particular, change the tempo in `song/tempo.txt`,
+not with `eval`.
+
+## Hooks (`.claude/`)
+
+- Every prompt gets the branch, the engine's state, `status.txt` and
+  `song/song.md`.
+- After an edit in `song/`, the load result is reported back (see above).
+- On a song branch (`song/...`), editing an engine file (anything outside
+  `song/` and `.notes/`) asks the user first.
 
 ## How synchronization is preserved (do not break)
 

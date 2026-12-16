@@ -26,6 +26,10 @@
 // A file that fails to load changes nothing: the previous version keeps
 // playing. Results are written to status.txt.
 //
+// bin/sc talks to the running engine through files in run/: evaluate code
+// (`bin/sc eval '~aiClock.tempo * 60'`) or wait until saved song files are
+// applied (`bin/sc wait song/patterns/bass.scd`).
+//
 // Evaluating this file again is safe: the clock, the players, the channels and
 // the watcher are reused, and only files that changed are reloaded. Cmd-. stops
 // everything; evaluate this file again to restart.
@@ -55,6 +59,10 @@ if(projectRoot.isNil or: { File.exists(projectRoot +/+ "song").not }) {
 ~aiRoot = projectRoot;
 ~aiSong = projectRoot +/+ "song";
 ~aiTempoPath = ~aiSong +/+ "tempo.txt";
+~aiRun = projectRoot +/+ "run";   // bin/sc requests and answers (not in git)
+File.mkdir(~aiRun +/+ "cmd");
+File.mkdir(~aiRun +/+ "out");
+~aiWaiters = List[];
 ~aiKinds = [\tempo, \synths, \fx, \patterns];   // also the order changes are applied in
 ~aiBeatsPerBar = beatsPerBar;
 ~aiWatchSettle = watchSettle;
@@ -138,7 +146,7 @@ if(fresh) {
 ~aiStateOf = { |id, st|
     var kind = id.split($/)[0].asSymbol, name = id.split($/).last.asSymbol;
     st[\state] ?? {
-        switch(kind,
+        switch(kind.asSymbol,
             \patterns, { if(Pdef(name).isPlaying) { "playing" } { "stopped" } },
             \fx, { if(Ndef(name).isMonitoring) { "playing" } { "stopped" } },
             \synths, { "loaded" },
@@ -147,17 +155,22 @@ if(fresh) {
     }
 };
 
-~aiWriteStatus = {
+~aiStatusLine = { |id|
+    var st = ~aiStatus[id];
+    st !? {
+        "%\t%\t%\t%\t%".format(id, if(st[\ok]) { "ok" } { "error" },
+            ~aiStateOf.(id, st), (Main.elapsedTime - st[\time]).round(0.1), st[\message])
+    }
+};
+
+~aiSortedIds = { |ids|
     var rank = { |id| ~aiKinds.indexOf(id.split($/)[0].asSymbol) ? 9 };
-    var ids = ~aiStatus.keys.asArray.sort { |a, b|
-        if(rank.(a) == rank.(b)) { a <= b } { rank.(a) < rank.(b) }
-    };
+    ids.asArray.sort { |a, b| if(rank.(a) == rank.(b)) { a <= b } { rank.(a) < rank.(b) } }
+};
+
+~aiWriteStatus = {
     File.use(~aiRoot +/+ "status.txt", "w", { |f|
-        ids.do { |id|
-            var st = ~aiStatus[id];
-            f.write("%\t%\t%\t%\t%\n".format(id, if(st[\ok]) { "ok" } { "error" },
-                ~aiStateOf.(id, st), (Main.elapsedTime - st[\time]).round(0.1), st[\message]));
-        };
+        ~aiSortedIds.(~aiStatus.keys).do { |id| f.write(~aiStatusLine.(id) ++ "\n") };
     });
 };
 
@@ -470,7 +483,7 @@ if(fresh) {
     list.do { |path|
         var kind = ~aiKindOf.(path), id = ~aiId.(path), code, active;
         if(File.exists(path).not) {
-            switch(kind,
+            switch(kind.asSymbol,
                 \tempo, { ~aiLoadTempo.() },
                 \synths, { ~aiRemoveSynths.(path) },
                 \fx, { ~aiRemoveFx.(path) },
@@ -489,7 +502,7 @@ if(fresh) {
                     if(st[\ok].not) { ~aiSetStatus.(id, true, nil, "unchanged: identical to the version already loaded") };
                 };
             } {
-                switch(kind,
+                switch(kind.asSymbol,
                     \tempo, { ~aiLoadTempo.() },
                     \synths, { ~aiLoadSynths.(path) },
                     \fx, { ~aiLoadFx.(path) },
@@ -497,8 +510,95 @@ if(fresh) {
                 );
             };
         };
+        // The status now describes this version of the file (see bin/sc wait).
+        ~aiStatus[id] !? { |st| st[\sig] = ~aiFileSig.(path) };
     };
     ~aiWriteStatus.();
+};
+
+// ---------------------------------------------------------------------------
+// Commands from bin/sc. A request is a file run/cmd/<id>.<kind>; the answer is
+// written to run/out/<id>.txt, followed by an empty run/out/<id>.done.
+//   <id>.eval  SuperCollider code. Answer: "-> <result>" or "ERROR: ...".
+//   <id>.wait  song file paths, one per line, or none. Answered once those
+//              files, as they are now on disk, are applied (at most ~5 s), with
+//              their status lines. Without paths: once no change is pending,
+//              with the status lines of files loaded in the last 2 s.
+// Requests are read after the watcher's scan, so a file saved before the
+// request was sent is always seen first.
+
+~aiReply = { |id, text|
+    File.use(~aiRun +/+ "out" +/+ id ++ ".txt", "w", { |f| f.write(text) });
+    File.use(~aiRun +/+ "out" +/+ id ++ ".done", "w", { |f| });
+};
+
+~aiEvalCommand = { |code|
+    var func = code.compile, result;   // a syntax error is posted to the post window
+    if(func.isNil) {
+        "ERROR: syntax error (details in the SuperCollider post window)\n"
+    } {
+        // Keep the try body to the evaluation alone: formatting inside it
+        // swallowed the error answer in testing.
+        result = try { func.value } { |err| err };
+        if(result.isKindOf(Exception)) { result.errorString ++ "\n" } { "-> " ++ result.asString ++ "\n" }
+    }
+};
+
+~aiWatched = { |path|
+    path.beginsWith(~aiSong ++ "/") and: {
+        (path == ~aiTempoPath) or: {
+            [\synths, \fx, \patterns].includes(~aiKindOf.(path)) and: { path.endsWith(".scd") }
+        }
+    }
+};
+
+~aiCheckWaiters = { |now|
+    ~aiWaiters = ~aiWaiters.reject { |w|
+        var ready = ~aiPending.isEmpty and: {
+            w[\paths].every { |path|
+                var st = ~aiStatus[~aiId.(path)];
+                st.notNil and: { st[\sig] == ~aiFileSig.(path) }
+            }
+        };
+        var ids, lines;
+        if(ready or: { now > w[\deadline] }) {
+            ids = if(w[\paths].notEmpty) {
+                w[\paths].collect { |path| ~aiId.(path) }
+            } {
+                ~aiStatus.keys.select { |id| ~aiStatus[id][\time] >= (w[\since] - 2) }
+            };
+            lines = ~aiSortedIds.(ids.asSet).collect { |id| ~aiStatusLine.(id) }.reject(_.isNil);
+            if(ready.not) { lines = ["TIMEOUT: not applied within 5 s; current status:"] ++ lines };
+            ~aiReply.(w[\id], lines.collect { |l| l ++ "\n" }.join);
+            true
+        } {
+            false
+        };
+    };
+};
+
+~aiCommands = { |now|
+    (~aiRun +/+ "cmd" +/+ "*").pathMatch.do { |path|
+        var id = path.basename.splitext[0], kind = path.basename.splitext[1], text, paths, other;
+        text = File.readAllString(path);
+        File.delete(path);
+        switch(kind.asSymbol,
+            \eval, { ~aiReply.(id, ~aiEvalCommand.(text)) },
+            \wait, {
+                paths = text.split($\n).collect(_.stripWhiteSpace).reject(_.isEmpty)
+                    .collect { |p| if(p.beginsWith("/")) { p } { ~aiRoot +/+ p } };
+                other = paths.reject(~aiWatched);
+                paths = paths.select(~aiWatched);
+                if(other.notEmpty and: { paths.isEmpty }) {
+                    ~aiReply.(id, "not loaded by the engine: %\n".format(other.collect(_.basename).join(", ")));
+                } {
+                    ~aiWaiters.add((id: id, paths: paths, since: now, deadline: now + 5));
+                };
+            },
+            { ~aiReply.(id, "ERROR: unknown request %\n".format(path.basename)) }
+        );
+    };
+    ~aiCheckWaiters.(now);
 };
 
 // Poll song/. A batch of changes is applied once nothing has changed for
@@ -532,6 +632,7 @@ if(fresh) {
                 ~aiPending = Set.new;
                 ~aiApply.(batch);
             };
+            ~aiCommands.(now);
         } { |err|
             "[ai] watcher error: %".format(err.errorString).postln;
         };
@@ -584,6 +685,7 @@ server.waitForBoot {
     if(File.exists(~aiTempoPath)) { ~aiLoaded[~aiTempoPath] = File.readAllString(~aiTempoPath) };
     ~aiSetStatus.("tempo", tempoResult[1].isNil, "%bpm".format(bpm),
         tempoResult[1] !? { |e| "%; using main.scd fallback".format(e) } ? "from song/tempo.txt");
+    ~aiStatus["tempo"][\sig] = ~aiFileSig.(~aiTempoPath);
 
     // Instruments first, so every part's instruments are known.
     ~aiApply.(files.keys.select { |p| ~aiKindOf.(p) == \synths }, false, true);

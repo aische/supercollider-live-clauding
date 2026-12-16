@@ -8,3 +8,6 @@ status.txt
 .claude/settings.local.json
 
 spec.md
+
+# bin/sc requests and answers (written by main.scd)
+run/

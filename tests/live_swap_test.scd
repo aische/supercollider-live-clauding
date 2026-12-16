@@ -38,6 +38,14 @@ var failures = 0;
 var bassOnceOk = false;
 var batchBeat, removeBeat, insertAfterAdd, insertAfterRemove, extraSynthStatus, brokenStatus;
 
+// Run bin/sc in the background (sclang must stay free to answer it); its output
+// and exit code go to work/<name>.txt.
+var scShell = { |args, name|
+    "cd % && bash bin/sc % > % 2>&1; echo \"exit $?\" >> %".format(root.shellQuote, args,
+        (work +/+ name ++ ".txt").shellQuote, (work +/+ name ++ ".txt").shellQuote).unixCmd;
+};
+var scResult = { |name| var path = work +/+ name ++ ".txt"; if(File.exists(path)) { File.readAllString(path) } { "" } };
+
 var fmt = { |x| if(x.isNumber) { x.asFloat.asStringPrec(15) } { x.asString } };
 
 var melodyV2 =
@@ -118,6 +126,8 @@ var copyTree = {
     File.mkdir(root);
     File.mkdir(songDir);
     File.copy(project +/+ "main.scd", root +/+ "main.scd");
+    File.mkdir(root +/+ "bin");
+    File.copy(project +/+ "bin" +/+ "sc", root +/+ "bin" +/+ "sc");
     File.copy(fixture +/+ "tempo.txt", songDir +/+ "tempo.txt");
     ["synths", "fx", "patterns"].do { |folder|
         File.mkdir(songDir +/+ folder);
@@ -428,6 +438,22 @@ var analyse = {
     };
 
     "".postln;
+    "bin/sc".postln;
+    block {
+        var evalOk = scResult.("sc_eval"), evalError = scResult.("sc_eval_error");
+        var waitOk = scResult.("sc_wait"), waitError = scResult.("sc_wait_error");
+        var show = { |text| text.replace("\n", " | ").replace("\t", " ") };
+        check.(evalOk == "-> 110.0\nexit 0\n", "eval returns the result", show.(evalOk));
+        check.(evalError.beginsWith("ERROR: Message '+' not understood") and: { evalError.endsWith("exit 1\n") },
+            "eval returns the error", show.(evalError));
+        check.(["patterns/extra\tok", "synths/extra\tok", "fx/melody\tok"].every { |row| waitOk.contains(row) }
+            and: { waitOk.endsWith("exit 0\n") },
+            "wait returns once the batch is applied, with its status lines", show.(waitOk));
+        check.(waitError.contains("fx/broken\terror") and: { waitError.endsWith("exit 1\n") },
+            "wait reports a file that failed to load", show.(waitError));
+    };
+
+    "".postln;
     if(failures > 0) {
         "FAILED: % check(s) failed".format(failures).postln;
         false
@@ -504,6 +530,8 @@ Routine {
     tempo = ~aiClock.tempo;
     "sclang on port %, tempo % beats/s, bar %s".format(
         NetAddr.langPort, tempo.round(0.0001), (4 / tempo).round(0.01)).postln;
+    scShell.("eval '~aiClock.tempo * 60'", "sc_eval");
+    scShell.("eval 'nil + 1'", "sc_eval_error");
 
     steps = [
         [17.5, \melody, melodyV2, "melody v2"],
@@ -535,6 +563,7 @@ Routine {
     writeNow.(patternsDir +/+ "extra.scd", extraPattern);
     writeNow.(songDir +/+ "synths" +/+ "extra.scd", extraSynth);
     writeNow.(songDir +/+ "fx" +/+ "melody.scd", melodyInsert);
+    scShell.("wait song/patterns/extra.scd song/synths/extra.scd song/fx/melody.scd", "sc_wait");
     while { ~aiStatus["patterns/extra"].isNil and: { ~aiClock.beats < 86 } } { 0.01.wait };
     0.1.wait;
     extraSynthStatus = ~aiStatus["synths/extra"].copy;
@@ -560,6 +589,7 @@ Routine {
     File.delete(songDir +/+ "synths" +/+ "extra.scd");
     File.delete(songDir +/+ "fx" +/+ "melody.scd");
     writeNow.(songDir +/+ "fx" +/+ "broken.scd", brokenFx);
+    scShell.("wait song/fx/broken.scd", "sc_wait_error");
     while {
         (~aiStatus["patterns/extra"] !? { |st| st[\state] } != "removed") and: { ~aiClock.beats < 102 }
     } { 0.01.wait };

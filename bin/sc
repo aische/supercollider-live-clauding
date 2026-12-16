@@ -1,0 +1,76 @@
+#!/bin/bash
+# bin/sc — talk to the running engine (main.scd) through files in run/.
+#
+#   bin/sc eval '<code>'     evaluate SuperCollider code in the running sclang
+#                            and print the result ("-> ..." or "ERROR: ...")
+#   bin/sc wait [file ...]   wait until these song files, as saved now, are
+#                            applied, and print their status lines. Without
+#                            files: wait until no change is pending and print
+#                            the files loaded in the last 2 s.
+#   bin/sc status            print status.txt
+#
+# Exit codes: 0 ok, 1 an error or timeout in the answer, 2 usage,
+# 3 main.scd is not running (no answer within 1 s).
+
+set -u
+root="$(cd "$(dirname "$0")/.." && pwd)"
+run="$root/run"
+
+usage() {
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+}
+
+# request <kind> <content> <timeout seconds>
+request() {
+    local kind=$1 content=$2 limit=$3 id="$$-$RANDOM" i
+    mkdir -p "$run/cmd" "$run/out"
+    printf '%s' "$content" > "$run/cmd/.$id.tmp"
+    mv "$run/cmd/.$id.tmp" "$run/cmd/$id.$kind"
+    for ((i = 0; i < limit * 20; i++)); do
+        if [ -e "$run/out/$id.done" ]; then
+            answer=$(cat "$run/out/$id.txt")
+            rm -f "$run/out/$id.txt" "$run/out/$id.done"
+            return 0
+        fi
+        # The engine picks requests up within 0.1 s; still here after 1 s means
+        # it is not running.
+        if [ "$i" -eq 20 ] && [ -e "$run/cmd/$id.$kind" ]; then
+            rm -f "$run/cmd/$id.$kind"
+            echo "sc: no answer: main.scd is not running" >&2
+            exit 3
+        fi
+        sleep 0.05
+    done
+    echo "sc: no answer within $limit s" >&2
+    exit 1
+}
+
+[ $# -ge 1 ] || usage
+command=$1
+shift
+
+case $command in
+    eval)
+        [ $# -eq 1 ] || usage
+        request eval "$1" 30
+        printf '%s\n' "$answer"
+        case $answer in ERROR*) exit 1 ;; esac
+        ;;
+    wait)
+        paths=""
+        for f in "$@"; do
+            dir=$(cd "$(dirname "$f")" 2>/dev/null && pwd) || dir="$(pwd)/$(dirname "$f")"
+            paths+="$dir/$(basename "$f")"$'\n'
+        done
+        request wait "$paths" 10
+        [ -n "$answer" ] && printf '%s\n' "$answer"
+        case $answer in TIMEOUT*|*$'\t'error$'\t'*) exit 1 ;; esac
+        ;;
+    status)
+        cat "$root/status.txt"
+        ;;
+    *)
+        usage
+        ;;
+esac

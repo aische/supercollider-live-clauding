@@ -22,6 +22,8 @@ Demo: https://www.youtube.com/watch?v=FddENTB2Tpg
 
 ```
 main.scd              the engine (same for every song)
+bin/sc                talk to the running engine
+.claude/              Claude Code hooks and permissions
 CLAUDE.md             rules for Claude (same for every song)
 song/                 the song: everything here changes while you play
   song.md             creative brief
@@ -40,9 +42,9 @@ Ndefs: a send effect reads part channels (`Ndef.ar(\bass, 2)`), an insert is a
 
 ## Songs and branches
 
-`song/` on `main` is the starting point. For a new song, make a branch from
-`main` and play. Commit the song to its branch if you want to keep it, or
-throw the branch away.
+`song/` on `main` is the starting point. For a new song, make a branch
+`song/<name>` from `main` and play. Commit the song to its branch if you want
+to keep it, or throw the branch away.
 
 The engine only looks at what is on disk in `song/`: adding a file starts it,
 changing it reloads it, deleting it stops it. So `git checkout`,
@@ -86,6 +88,25 @@ Example prompts:
 - "Put some distortion on the bass."
 - "Add a second, slower-moving bass layer."
 - "Make the whole composition more minimal."
+
+## bin/sc and hooks
+
+```
+bin/sc eval '~aiClock.tempo * 60'    evaluate code in the running sclang
+bin/sc wait song/patterns/bass.scd   wait until a saved file is applied, print its status
+bin/sc status                        print status.txt
+```
+
+`bin/sc` is a bash script that talks to `main.scd` through files in `run/`
+(no OSC, no other dependencies). The Claude Code hooks in `.claude/` use it:
+
+- every prompt gets the branch, the engine state, `status.txt` and
+  `song/song.md`, so Claude doesn't have to read them first;
+- after Claude edits a file in `song/`, the hook waits until the engine has
+  applied it (about 0.4 s) and reports the result back to Claude;
+- on a `song/...` branch, Claude asks before editing engine files.
+
+The hooks need `jq`, which comes with macOS.
 
 ## How it stays in time
 
