@@ -77,6 +77,24 @@ start it yourself, first check that it isn't already running
   Everything in `song/` still changes live; only a change to main.scd itself
   needs a restart there, or main.scd opened in the IDE instead.
 
+## Stopping the sound
+
+Only when the user asks ("stop the sound"). How depends on who started it:
+
+- **Started in this conversation** (your background task): stop that task.
+  The server (scsynth) quits with sclang.
+- **Started elsewhere** (the SuperCollider IDE, a terminal, an earlier
+  conversation): find it with `pgrep -lf sclang`. If the IDE is open
+  (`pgrep -x SuperCollider`), its sclang is the IDE's interpreter: don't kill
+  it, ask the user to press Cmd-. in the IDE. Otherwise end that sclang with
+  `kill <pid>`.
+
+Then check that nothing is left (`pgrep -lf "sclang|scsynth"`). A leftover
+scsynth without its sclang would hold port 57110 at the next start: end it
+with `kill <pid>` too (not while the IDE is open: it may be the IDE's). Stopping is the user's
+decision: "Never restart SuperCollider" below is about not stopping the music
+for a change.
+
 ## Never restart SuperCollider
 
 If at all possible, never restart SuperCollider: no `Cmd-.`, no server

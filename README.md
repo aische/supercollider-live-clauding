@@ -89,6 +89,28 @@ Example prompts:
 - "Add a second, slower-moving bass layer."
 - "Make the whole composition more minimal."
 
+## A whole session in four prompts
+
+You don't need to open SuperCollider yourself. In a new Claude Code
+conversation in this folder:
+
+1. **"start the sound"**: Claude checks that SuperCollider isn't already
+   running, starts `sclang main.scd` in the background and waits until the
+   music plays.
+2. **"make it sound like acid house"**: Claude rewrites the song while it
+   plays: tempo, new instruments, new parts and effects, and `song/song.md`.
+   Each file slots in on the next bar line.
+3. **"add a break"**: Claude changes the parts that are involved, for example
+   dropping the drums and bass for a few bars, and the music keeps running.
+4. **"stop the sound"**: Claude stops the SuperCollider it started. (If you
+   started it in the SuperCollider IDE, Claude asks you to press Cmd-. there
+   instead.)
+
+Make a song branch first (`git checkout -b song/acid`) if you want to keep the
+starting point on `main` untouched; commit on that branch to keep the result.
+A SuperCollider started from Claude runs from a terminal, so Cmd-Enter in the
+IDE doesn't reach it. Everything in `song/` still changes live.
+
 ## bin/sc and hooks
 
 ```
