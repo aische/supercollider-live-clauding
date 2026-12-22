@@ -11,3 +11,6 @@ spec.md
 
 # bin/sc requests and answers (written by main.scd)
 run/
+
+# Audio renders of songs
+renders/
